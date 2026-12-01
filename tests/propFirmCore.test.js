@@ -548,3 +548,42 @@ test('seed ignores blank/null/boolean values (preserving explicit 0) and runProp
   assert.equal(sweep[1].riskPct, 1.0);
   assert.equal(sweep[2].riskPct, 1.5);
 });
+
+test('PRNG avoids 32-step cycle degeneracy on sparse >32-day calendar block pools', () => {
+  // Sparse pool of 120 calendar days: 12 active days (+2R / -1R) and 108 flat days.
+  // A period-32 PRNG locks onto a tiny repeating subset (making p10 === p90 and artificial 100% pass).
+  const blocks = [];
+  for (let i = 0; i < 120; i++) {
+    const dateKey = `2025-01-${String((i % 28) + 1).padStart(2, '0')}`;
+    if (i % 10 === 0) {
+      const r = i % 20 === 0 ? 1.8 : -1.0;
+      blocks.push(makeDayBlock(dateKey, [makeTrade(r, r * 1000)]));
+    } else {
+      blocks.push(makeDayBlock(dateKey, []));
+    }
+  }
+  const input = {
+    hasTimestamps: true,
+    hasMae: false,
+    calendarDayBlocks: blocks,
+    flatTrades: blocks.flatMap((b) => b.trades),
+  };
+
+  const res = runPropFirmSimulation(
+    input,
+    {
+      ...DEFAULT_PROP_FIRM_RULES,
+      steps: 1,
+      phase1TargetPct: 6,
+      overallDdPct: 6,
+      dailyDdPct: 4,
+      minTradingDays: 2,
+      maxTradingDays: 0,
+    },
+    { iterations: 300, riskPct: 1.5, seed: 20261201 }
+  );
+
+  assert.ok(res.summary.phase1PassRate > 0 && res.summary.phase1PassRate < 100, `expected realistic mixed pass rate, got ${res.summary.phase1PassRate}`);
+  assert.ok(res.summary.daysToPass.p10 < res.summary.daysToPass.p90, `expected non-degenerate day variance, got p10=${res.summary.daysToPass.p10}, p90=${res.summary.daysToPass.p90}`);
+});
+

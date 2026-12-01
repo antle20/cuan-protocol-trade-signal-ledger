@@ -1,5 +1,33 @@
 // propFirmCore.js — Pure ES module Prop Firm Challenge Monte Carlo Simulation Engine
-import { makeRng, sortedCopy, pctSorted, mean } from './monteCarloCore.js';
+import { sortedCopy, pctSorted, mean } from './monteCarloCore.js';
+
+/**
+ * Full-period sfc32 PRNG (avoids the 32-step cycle bug in legacy makeRng).
+ */
+function createRng(seed = Date.now()) {
+  let a = (seed >>> 0) ^ 0xdeadbeef;
+  let b = 0x9e3779b9;
+  let c = 0x243f6a88;
+  let d = 0xb7e15162;
+
+  function sfc32() {
+    a >>>= 0;
+    b >>>= 0;
+    c >>>= 0;
+    d >>>= 0;
+    let t = (a + b) | 0;
+    a = b ^ (b >>> 9);
+    b = (c + (c << 3)) | 0;
+    c = (c << 21) | (c >>> 11);
+    d = (d + 1) | 0;
+    t = (t + d) | 0;
+    c = (c + t) | 0;
+    return (t >>> 0) / 4294967296;
+  }
+
+  for (let i = 0; i < 24; i++) sfc32();
+  return sfc32;
+}
 
 const SAFETY_MAX_DAYS = 1000;
 const MAX_SAMPLE_PATHS = 40;
@@ -569,7 +597,7 @@ export function runPropFirmSimulation(input, rules = DEFAULT_PROP_FIRM_RULES, co
   const r = normalizeRules(rules);
   const iterations = Math.max(1, Math.floor(Number(cfg.iterations) || DEFAULT_CONFIG.iterations));
   const seed = resolveSeed(cfg.seed, () => Date.now());
-  const rng = makeRng(seed);
+  const rng = createRng(seed);
 
   const ctx = {
     useDayBlocks,
