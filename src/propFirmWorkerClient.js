@@ -16,13 +16,17 @@ const defaultWorkerFactory = () =>
 
 /**
  * Creates a single-flight Prop Firm worker runner that terminates stale workers on cancel or re-run.
+ * Supports an optional `fallbackExecute(msg, postFn)` when Web Worker startup/loading fails in restricted browsers.
  * @param {Function} [workerFactory] - Optional factory returning a Worker-like instance (for testing)
+ * @param {Object} [options] - Optional configuration `{ fallbackExecute }`
  */
-export function createPropFirmRunner(workerFactory = defaultWorkerFactory) {
+export function createPropFirmRunner(workerFactory = defaultWorkerFactory, options = {}) {
+  const fallbackExecute = typeof options?.fallbackExecute === 'function' ? options.fallbackExecute : null;
   let activeWorker = null;
   let activeJobId = 0;
   let nextJobSeq = 0;
   let activeReject = null;
+  let activeFallbackTimer = null;
   let disposed = false;
 
   function detachWorker(worker, terminateWorker) {
@@ -34,17 +38,26 @@ export function createPropFirmRunner(workerFactory = defaultWorkerFactory) {
     }
   }
 
+  function clearFallbackTimer() {
+    if (activeFallbackTimer !== null) {
+      clearTimeout(activeFallbackTimer);
+      activeFallbackTimer = null;
+    }
+  }
+
   function clearActiveState(terminateWorker) {
     const worker = activeWorker;
     activeWorker = null;
     activeJobId = 0;
     activeReject = null;
+    clearFallbackTimer();
     detachWorker(worker, terminateWorker);
   }
 
   function settleActiveJob(worker) {
     activeJobId = 0;
     activeReject = null;
+    clearFallbackTimer();
     detachWorker(worker, false);
   }
 
@@ -73,23 +86,21 @@ export function createPropFirmRunner(workerFactory = defaultWorkerFactory) {
     const jobId = nextJobSeq;
 
     return new Promise((resolve, reject) => {
-      let worker;
-      try {
-        worker = workerFactory();
-      } catch (err) {
-        reject(err);
-        return;
-      }
-
-      activeWorker = worker;
       activeJobId = jobId;
       activeReject = reject;
 
-      worker.onmessage = (event) => {
-        const msg = event?.data;
-        if (!msg || worker !== activeWorker || msg.jobId !== activeJobId) {
+      let hasWorkerResponded = false;
+      let worker = null;
+
+      const handleMessage = (msg, sourceWorker) => {
+        if (!msg || msg.jobId !== activeJobId) {
           return;
         }
+        if (sourceWorker && sourceWorker !== activeWorker) {
+          return;
+        }
+
+        hasWorkerResponded = true;
 
         if (msg.type === 'progress') {
           if (typeof onProgress === 'function') {
@@ -104,34 +115,85 @@ export function createPropFirmRunner(workerFactory = defaultWorkerFactory) {
         }
 
         if (msg.type === 'result') {
-          settleActiveJob(worker);
+          settleActiveJob(sourceWorker);
           resolve(msg.data);
           return;
         }
 
         if (msg.type === 'error') {
-          settleActiveJob(worker);
+          settleActiveJob(sourceWorker);
           reject(new Error(msg.message || 'Prop firm simulation worker error.'));
         }
+      };
+
+      const scheduleFallback = (reasonErr) => {
+        if (!fallbackExecute || jobId !== activeJobId) {
+          return false;
+        }
+        if (worker) {
+          detachWorker(worker, true);
+          if (activeWorker === worker) {
+            activeWorker = null;
+          }
+          worker = null;
+        }
+        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+          console.warn('[PropFirmRunner] Web Worker unavailable, falling back to async execution:', reasonErr);
+        }
+        activeFallbackTimer = setTimeout(() => {
+          activeFallbackTimer = null;
+          if (jobId !== activeJobId) return;
+          try {
+            fallbackExecute({ jobId, type, payload }, (msg) => handleMessage(msg, null));
+          } catch (err) {
+            if (jobId === activeJobId) {
+              clearActiveState(false);
+              reject(err);
+            }
+          }
+        }, 0);
+        return true;
+      };
+
+      try {
+        worker = workerFactory();
+      } catch (err) {
+        if (!scheduleFallback(err)) {
+          clearActiveState(false);
+          reject(err);
+        }
+        return;
+      }
+
+      activeWorker = worker;
+
+      worker.onmessage = (event) => {
+        handleMessage(event?.data, worker);
       };
 
       worker.onerror = (errEvent) => {
         if (worker !== activeWorker || jobId !== activeJobId) {
           return;
         }
-        settleActiveJob(worker);
         const message =
           errEvent?.message || errEvent?.error?.message || 'Prop firm worker execution failed.';
-        reject(new Error(message));
+        const err = new Error(message);
+        if (!hasWorkerResponded && scheduleFallback(err)) {
+          return;
+        }
+        settleActiveJob(worker);
+        reject(err);
       };
 
       try {
         worker.postMessage({ jobId, type, payload });
       } catch (err) {
-        if (worker === activeWorker && jobId === activeJobId) {
-          clearActiveState(true);
+        if (!scheduleFallback(err)) {
+          if (worker === activeWorker && jobId === activeJobId) {
+            clearActiveState(true);
+          }
+          reject(err);
         }
-        reject(err);
       }
     });
   }

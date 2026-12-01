@@ -302,3 +302,50 @@ test('createPropFirmRunner rejects and terminates worker if onProgress throws', 
   const res2 = await p2;
   assert.deepEqual(res2, { recovered: true });
 });
+
+test('createPropFirmRunner falls back to fallbackExecute when worker fails to load or workerFactory throws', async () => {
+  const input = makeSampleInput();
+  const payload = {
+    input,
+    rules: { ...DEFAULT_PROP_FIRM_RULES, steps: 1, minTradingDays: 1, maxTradingDays: 30 },
+    config: { iterations: 20, riskPct: 1, seed: 303 },
+  };
+
+  // Case 1: workerFactory throws (e.g. Worker blocked by CSP)
+  const runner1 = createPropFirmRunner(
+    () => {
+      throw new Error('SecurityError: Worker blocked');
+    },
+    { fallbackExecute: handleWorkerMessage }
+  );
+  const progress1 = [];
+  const res1 = await runner1.run({
+    type: 'run',
+    payload,
+    onProgress: (c, t, s) => progress1.push({ c, t, s }),
+  });
+  assert.equal(res1.summary.iterations, 20);
+  assert.ok(progress1.length >= 1);
+
+  // Case 2: worker.onerror fires (e.g. failed script fetch / empty ErrorEvent)
+  const badWorker = createMockWorker();
+  const runner2 = createPropFirmRunner(() => badWorker, {
+    fallbackExecute: handleWorkerMessage,
+  });
+  const p2 = runner2.run({ type: 'run', payload });
+  badWorker.emitError('');
+  const res2 = await p2;
+  assert.equal(res2.summary.iterations, 20);
+  assert.equal(badWorker.terminated, true);
+
+  // Case 3: cancelling before fallback timer fires rejects with CancelledError
+  const badWorker2 = createMockWorker();
+  const runner3 = createPropFirmRunner(() => badWorker2, {
+    fallbackExecute: handleWorkerMessage,
+  });
+  const p3 = runner3.run({ type: 'run', payload });
+  badWorker2.emitError('');
+  runner3.cancel();
+  await assert.rejects(p3, (err) => err instanceof CancelledError && err.cancelled === true);
+});
+

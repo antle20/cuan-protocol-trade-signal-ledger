@@ -6,6 +6,8 @@ import {
   recomputeDatasetWith1R,
 } from './tradeFileParser.js';
 import { DEFAULT_PROP_FIRM_RULES } from './propFirmCore.js';
+import PropFirmInlineWorker from './propFirmWorker.js?worker&inline';
+import { handleWorkerMessage } from './propFirmWorker.js';
 import { createPropFirmRunner } from './propFirmWorkerClient.js';
 import {
   loadPropFirmPresets,
@@ -226,7 +228,9 @@ const PropFirmSimulator = ({ supabaseTrades = [] }) => {
   const [chartStage, setChartStage] = useState('phase1'); // 'phase1' | 'phase2' | 'funded'
 
   useEffect(() => {
-    const runner = createPropFirmRunner();
+    const runner = createPropFirmRunner(() => new PropFirmInlineWorker(), {
+      fallbackExecute: handleWorkerMessage,
+    });
     runnerRef.current = runner;
     return () => {
       runner.dispose();
