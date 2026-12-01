@@ -28,3 +28,7 @@ dist-ssr
 
 # Local research and analytics data
 gotobi_usdjpy_mc_local/
+
+# Superpowers worktrees and SDD scratch
+.worktrees/
+.superpowers/
