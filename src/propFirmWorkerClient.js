@@ -93,7 +93,12 @@ export function createPropFirmRunner(workerFactory = defaultWorkerFactory) {
 
         if (msg.type === 'progress') {
           if (typeof onProgress === 'function') {
-            onProgress(msg.completed, msg.total, msg.stage);
+            try {
+              onProgress(msg.completed, msg.total, msg.stage);
+            } catch (err) {
+              clearActiveState(true);
+              reject(err);
+            }
           }
           return;
         }

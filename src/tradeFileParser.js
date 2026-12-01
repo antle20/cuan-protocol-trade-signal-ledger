@@ -270,6 +270,12 @@ function parseMt5Positions(rows, headerIdx) {
     const openDate = openTimeIdx !== -1 ? parseMt5TimestampUtc(r[openTimeIdx]) : null;
     const closeDate = closeTimeIdx !== -1 ? parseMt5TimestampUtc(r[closeTimeIdx]) : null;
     const hasTime = Boolean(closeDate || openDate);
+    const rawSymbol = symbolIdx !== -1 ? normalizeCellText(r[symbolIdx]) : '';
+    const side = normalizeSide(typeVal);
+    // Skip trailing xlsx summary/totals rows with no timestamp, side, or symbol
+    if (!hasTime && side === 'unknown' && !rawSymbol) {
+      continue;
+    }
     const date = closeDate || openDate || syntheticFallbackDate(trades.length + 1);
 
     const entryPrice = openPriceIdx !== -1 ? parseMt5Number(r[openPriceIdx]) : null;
@@ -280,11 +286,7 @@ function parseMt5Positions(rows, headerIdx) {
     const swap = swapIdx !== -1 ? (parseMt5Number(r[swapIdx]) ?? 0) : 0;
     const netProfit = round2(grossProfit + commission + swap);
     const volume = volumeIdx !== -1 ? (parseMt5Number(r[volumeIdx]) ?? 0) : 0;
-    const side = normalizeSide(typeVal);
-    const symbol =
-      symbolIdx !== -1 && normalizeCellText(r[symbolIdx])
-        ? normalizeCellText(r[symbolIdx]).toUpperCase()
-        : 'UNKNOWN';
+    const symbol = rawSymbol ? rawSymbol.toUpperCase() : 'UNKNOWN';
     const pips = computePips(symbol, side, entryPrice, exitPrice);
     const rawMae = maeIdx !== -1 ? parseMt5Number(r[maeIdx]) : null;
 
@@ -357,6 +359,15 @@ function consumeLotsFromQueue(queue, targetVol) {
   return { matchedVol, weightedPriceSum, entryComm, firstOpenTime, primarySide };
 }
 
+function normalizeTradeJoinId(raw) {
+  const text = normalizeCellText(raw);
+  if (!text) return '';
+  if (/^[-—–]+$/.test(text) || /^0+(?:\.0+)?$/.test(text) || /^(?:n\/a|none|null)$/i.test(text)) {
+    return '';
+  }
+  return text;
+}
+
 function parseMt5Deals(rows, headerIdx, detectedMeta) {
   const headerNorm = (rows[headerIdx] || []).map(normalizeHeader);
 
@@ -422,8 +433,8 @@ function parseMt5Deals(rows, headerIdx, detectedMeta) {
     const dealSide = normalizeSide(typeStr);
     const dealVol = volIdx !== -1 ? (parseMt5Number(r[volIdx]) ?? 0) : 0;
     const dealPrice = priceIdx !== -1 ? parseMt5Number(r[priceIdx]) : null;
-    const positionId = posIdx !== -1 ? normalizeCellText(r[posIdx]) : '';
-    const orderId = orderIdx !== -1 ? normalizeCellText(r[orderIdx]) : '';
+    const positionId = posIdx !== -1 ? normalizeTradeJoinId(r[posIdx]) : '';
+    const orderId = orderIdx !== -1 ? normalizeTradeJoinId(r[orderIdx]) : '';
     const dealComm = commIdx !== -1 ? (parseMt5Number(r[commIdx]) ?? 0) : 0;
     const dealSwap = swapIdx !== -1 ? (parseMt5Number(r[swapIdx]) ?? 0) : 0;
     const grossProfit = parseMt5Number(r[profitIdx]);
@@ -650,16 +661,20 @@ export async function parseTradeFile(fileOrInput, options = {}) {
   }
 
   const filename = fileOrInput.name || 'uploaded-report';
-  let buffer;
+  let rawSource;
   if (typeof fileOrInput.arrayBuffer === 'function') {
-    buffer = await fileOrInput.arrayBuffer();
-  } else if (fileOrInput.buffer !== undefined) {
-    buffer = fileOrInput.buffer;
+    rawSource = await fileOrInput.arrayBuffer();
   } else if (fileOrInput instanceof ArrayBuffer || ArrayBuffer.isView(fileOrInput)) {
-    buffer = fileOrInput;
+    rawSource = fileOrInput;
+  } else if (fileOrInput.buffer !== undefined) {
+    rawSource = fileOrInput.buffer;
   } else {
     throw new Error('Unsupported file input: expected File or { name, arrayBuffer / buffer }.');
   }
+
+  const buffer = ArrayBuffer.isView(rawSource)
+    ? rawSource.buffer.slice(rawSource.byteOffset, rawSource.byteOffset + rawSource.byteLength)
+    : rawSource;
 
   if (/\.html?$/i.test(filename)) {
     const { accountMeta, rows, hasPositionsSection, hasDealsSection } = extractMt5HtmlData(buffer);
@@ -671,7 +686,7 @@ export async function parseTradeFile(fileOrInput, options = {}) {
     });
   }
 
-  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  const bytes = new Uint8Array(buffer);
   const workbook = XLSX.read(bytes, { type: 'array', cellDates: true });
   const sheetName = workbook.SheetNames[0];
   if (!sheetName) {

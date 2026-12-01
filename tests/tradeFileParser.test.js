@@ -278,3 +278,71 @@ test('MT5 Deals in/out reversal and InpSLPips detection', () => {
   assert.equal(ds.trades[1].pips, 15);
   assert.equal(ds.trades[1].r, 1.5);
 });
+
+test('MT5 Positions skips trailing xlsx empty-prefix totals/summary rows', () => {
+  const rows = [
+    ['Positions'],
+    ['Time', 'Position', 'Symbol', 'Type', 'Volume', 'Price', 'S / L', 'T / P', 'Time', 'Price', 'Commission', 'Swap', 'Profit'],
+    ['2026.01.05 10:00:00', 101, 'XAUUSD', 'buy', 1.0, 2650, 2640, 2670, '2026.01.05 14:30:00', 2660, -7, -1.5, 1000],
+    ['2026.01.06 08:00:00', 102, 'EURUSD', 'sell', 0.5, 1.1, 1.11, 1.09, '2026.01.06 09:15:00', 1.095, -3.5, 0, 1500],
+    [null, null, null, null, null, null, null, null, null, null, -10.5, -1.5, 2500],
+    ['', '', '', '', 1.5, '', '', '', '', '', -10.5, -1.5, 2500],
+  ];
+
+  const ds = extractTradesFromRows(rows, 'mt5-positions-totals.xlsx');
+  assert.equal(ds.N, 2);
+  assert.deepEqual(
+    ds.trades.map((t) => t.symbol),
+    ['XAUUSD', 'EURUSD']
+  );
+});
+
+test('parseTradeFile respects non-zero byteOffset when passed a Uint8Array subarray directly', async () => {
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Time', 'Symbol', 'Profit'],
+    ['2026-01-05 10:00:00', 'XAUUSD', 500],
+    ['2026-01-06 10:00:00', 'XAUUSD', -250],
+  ]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+  const rawBytes = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }));
+
+  const prefixLen = 17;
+  const suffixLen = 19;
+  const padded = new Uint8Array(prefixLen + rawBytes.length + suffixLen);
+  padded.fill(0xaa);
+  padded.set(rawBytes, prefixLen);
+  const subarray = padded.subarray(prefixLen, prefixLen + rawBytes.length);
+
+  const dsDirect = await parseTradeFile(subarray);
+  assert.equal(dsDirect.N, 2);
+  assert.equal(dsDirect.reportSummary.netProfitUsd, 250);
+
+  const dsWrapped = await parseTradeFile({ name: 'wrapped.xlsx', buffer: subarray });
+  assert.equal(dsWrapped.N, 2);
+  assert.equal(dsWrapped.reportSummary.netProfitUsd, 250);
+});
+
+test('MT5 Deals ignores placeholder Order/Position IDs (0, -) and falls back to per-symbol FIFO', () => {
+  const rows = [
+    ['Deals'],
+    ['Time', 'Deal', 'Symbol', 'Type', 'Direction', 'Volume', 'Price', 'Order', 'Position', 'Commission', 'Swap', 'Profit'],
+    ['2026.01.05 09:00:00', '1', 'XAUUSD', 'buy', 'in', '1.00', '2600.00', '0', '-', '-5.00', '0.00', '0.00'],
+    ['2026.01.05 09:05:00', '2', 'EURUSD', 'sell', 'in', '1.00', '1.1000', '0', '-', '-4.00', '0.00', '0.00'],
+    ['2026.01.05 10:00:00', '3', 'EURUSD', 'buy', 'out', '1.00', '1.0950', '0', '-', '-4.00', '0.00', '500.00'],
+    ['2026.01.05 11:00:00', '4', 'XAUUSD', 'sell', 'out', '1.00', '2620.00', '0', '-', '-5.00', '0.00', '2000.00'],
+  ];
+
+  const ds = extractTradesFromRows(rows, 'deals-placeholder-ids.xlsx');
+  assert.equal(ds.N, 2);
+  assert.equal(ds.trades[0].symbol, 'EURUSD');
+  assert.equal(ds.trades[0].side, 'sell');
+  assert.equal(ds.trades[0].entryPrice, 1.1);
+  assert.equal(ds.trades[0].exitPrice, 1.095);
+  assert.equal(ds.trades[0].profit, 492);
+  assert.equal(ds.trades[1].symbol, 'XAUUSD');
+  assert.equal(ds.trades[1].side, 'buy');
+  assert.equal(ds.trades[1].entryPrice, 2600);
+  assert.equal(ds.trades[1].exitPrice, 2620);
+  assert.equal(ds.trades[1].profit, 1990);
+});

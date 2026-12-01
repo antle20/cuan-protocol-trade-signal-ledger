@@ -453,3 +453,98 @@ test('integrates directly with tradeFileParser dataset and supports 1-step + for
   assert.equal(res1Step.config.useDayBlocks, false);
   assert.ok(res1Step.summary.fundedPassRate === res1Step.summary.phase1PassRate);
 });
+
+test('normalizeRules ignores blank/null/boolean numeric fields, caps consistencyPct at 100, and respects explicit 0', () => {
+  const day = makeDayBlock('2026-01-01', [makeTrade(2, 2000), makeTrade(-1, -1000)]);
+  const input = {
+    hasTimestamps: true,
+    hasMae: false,
+    calendarDayBlocks: [day],
+    flatTrades: day.trades,
+  };
+
+  const blankRes = runPropFirmSimulation(
+    input,
+    {
+      accountSize: '',
+      steps: true,
+      phase1TargetPct: null,
+      phase2TargetPct: '  ',
+      overallDdPct: false,
+      dailyDdPct: '',
+      minTradingDays: '',
+      maxTradingDays: null,
+      consistencyPct: 150,
+      challengeFee: false,
+      firstPayoutTargetPct: '',
+      profitSplitPct: '',
+    },
+    { iterations: 10, seed: 42 }
+  );
+
+  assert.equal(blankRes.rules.accountSize, DEFAULT_PROP_FIRM_RULES.accountSize);
+  assert.equal(blankRes.rules.steps, DEFAULT_PROP_FIRM_RULES.steps);
+  assert.equal(blankRes.rules.phase1TargetPct, DEFAULT_PROP_FIRM_RULES.phase1TargetPct);
+  assert.equal(blankRes.rules.phase2TargetPct, DEFAULT_PROP_FIRM_RULES.phase2TargetPct);
+  assert.equal(blankRes.rules.overallDdPct, DEFAULT_PROP_FIRM_RULES.overallDdPct);
+  assert.equal(blankRes.rules.dailyDdPct, DEFAULT_PROP_FIRM_RULES.dailyDdPct);
+  assert.equal(blankRes.rules.minTradingDays, DEFAULT_PROP_FIRM_RULES.minTradingDays);
+  assert.equal(blankRes.rules.maxTradingDays, DEFAULT_PROP_FIRM_RULES.maxTradingDays);
+  assert.equal(blankRes.rules.consistencyPct, 100);
+  assert.equal(blankRes.rules.challengeFee, DEFAULT_PROP_FIRM_RULES.challengeFee);
+  assert.equal(blankRes.rules.firstPayoutTargetPct, DEFAULT_PROP_FIRM_RULES.firstPayoutTargetPct);
+  assert.equal(blankRes.rules.profitSplitPct, DEFAULT_PROP_FIRM_RULES.profitSplitPct);
+
+  const explicitZeroRes = runPropFirmSimulation(
+    input,
+    {
+      minTradingDays: 0,
+      maxTradingDays: 0,
+      consistencyPct: 0,
+      challengeFee: 0,
+      profitSplitPct: 0,
+    },
+    { iterations: 10, seed: 42 }
+  );
+  assert.equal(explicitZeroRes.rules.minTradingDays, 0);
+  assert.equal(explicitZeroRes.rules.maxTradingDays, 0);
+  assert.equal(explicitZeroRes.rules.consistencyPct, 0);
+  assert.equal(explicitZeroRes.rules.challengeFee, 0);
+  assert.equal(explicitZeroRes.rules.profitSplitPct, 0);
+});
+
+test('seed ignores blank/null/boolean values (preserving explicit 0) and runPropFirmRiskSweep records clamped riskPct', () => {
+  const day = makeDayBlock('2026-01-01', [makeTrade(2, 2000), makeTrade(-1, -1000)]);
+  const input = {
+    hasTimestamps: true,
+    hasMae: false,
+    calendarDayBlocks: [day],
+    flatTrades: day.trades,
+  };
+
+  for (const invalidSeed of ['', '   ', null, false, true]) {
+    const res = runPropFirmSimulation(input, DEFAULT_PROP_FIRM_RULES, {
+      iterations: 5,
+      seed: invalidSeed,
+    });
+    assert.notEqual(res.config.seed, 0);
+    assert.notEqual(res.config.seed, 1);
+    assert.ok(Number.isFinite(res.config.seed));
+  }
+
+  const zeroSeedRes = runPropFirmSimulation(input, DEFAULT_PROP_FIRM_RULES, {
+    iterations: 5,
+    seed: 0,
+  });
+  assert.equal(zeroSeedRes.config.seed, 0);
+
+  const sweep = runPropFirmRiskSweep(
+    input,
+    { ...DEFAULT_PROP_FIRM_RULES, steps: 1 },
+    { iterations: 10, riskSweepLevels: [0.001, 0, 1.5], seed: '' }
+  );
+  assert.equal(sweep.length, 3);
+  assert.equal(sweep[0].riskPct, 0.01);
+  assert.equal(sweep[1].riskPct, 1.0);
+  assert.equal(sweep[2].riskPct, 1.5);
+});

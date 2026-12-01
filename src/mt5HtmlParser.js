@@ -66,7 +66,12 @@ function detectUtf16WithoutBom(bytes) {
  */
 export function decodeHtmlBuffer(buffer) {
   if (!buffer) return '';
-  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  const bytes =
+    buffer instanceof Uint8Array
+      ? buffer
+      : ArrayBuffer.isView(buffer)
+        ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+        : new Uint8Array(buffer);
   if (bytes.length === 0) return '';
 
   // 1. BOM inspection
@@ -278,7 +283,13 @@ export function extractMt5HtmlData(buffer) {
 
   const stringMetaMap = {
     name: 'name',
+    account: 'account',
+    strategy: 'strategy',
     currency: 'currency',
+  };
+  const fallbackNameMeta = {
+    account: null,
+    strategy: null,
   };
 
   const numericMetaMap = {
@@ -325,7 +336,11 @@ export function extractMt5HtmlData(buffer) {
       }
       if (value === null) continue;
 
-      if (strKey && accountMeta[strKey] === null && !value.endsWith(':')) {
+      if (strKey === 'account' || strKey === 'strategy') {
+        if (fallbackNameMeta[strKey] === null && !value.endsWith(':')) {
+          fallbackNameMeta[strKey] = value;
+        }
+      } else if (strKey && accountMeta[strKey] === null && !value.endsWith(':')) {
         accountMeta[strKey] = value;
       } else if (numKey && accountMeta[numKey] === null) {
         const parsed = parseMt5Number(value);
@@ -334,6 +349,10 @@ export function extractMt5HtmlData(buffer) {
         }
       }
     }
+  }
+
+  if (accountMeta.name === null) {
+    accountMeta.name = fallbackNameMeta.account ?? fallbackNameMeta.strategy;
   }
 
   return {

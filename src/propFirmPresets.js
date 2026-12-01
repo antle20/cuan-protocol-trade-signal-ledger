@@ -17,6 +17,14 @@ function resolveStorage(storage) {
 }
 
 function toFiniteNumber(value, fallback, min = 0) {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'boolean' ||
+    String(value).trim() === ''
+  ) {
+    return fallback;
+  }
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.max(min, num);
@@ -26,10 +34,10 @@ export function normalizePropFirmRules(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const merged = { ...DEFAULT_PROP_FIRM_RULES, ...source };
 
-  const profitSplitRaw = Number(merged.profitSplitPct);
-  const profitSplitPct = Number.isFinite(profitSplitRaw)
-    ? Math.max(0, Math.min(100, profitSplitRaw))
-    : DEFAULT_PROP_FIRM_RULES.profitSplitPct;
+  const profitSplitPct = Math.min(
+    100,
+    toFiniteNumber(merged.profitSplitPct, DEFAULT_PROP_FIRM_RULES.profitSplitPct, 0)
+  );
 
   return {
     name:
@@ -37,7 +45,7 @@ export function normalizePropFirmRules(raw) {
         ? merged.name.trim()
         : DEFAULT_PROP_FIRM_RULES.name,
     accountSize: toFiniteNumber(merged.accountSize, DEFAULT_PROP_FIRM_RULES.accountSize, 100),
-    steps: Number(merged.steps) === 1 ? 1 : 2,
+    steps: typeof merged.steps !== 'boolean' && Number(merged.steps) === 1 ? 1 : 2,
     phase1TargetPct: toFiniteNumber(merged.phase1TargetPct, DEFAULT_PROP_FIRM_RULES.phase1TargetPct, 0.1),
     phase2TargetPct: toFiniteNumber(merged.phase2TargetPct, DEFAULT_PROP_FIRM_RULES.phase2TargetPct, 0.1),
     overallDdPct: toFiniteNumber(merged.overallDdPct, DEFAULT_PROP_FIRM_RULES.overallDdPct, 0.1),

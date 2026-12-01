@@ -478,26 +478,64 @@ function summarizeDays(arr) {
   };
 }
 
+function toFiniteRuleNumber(value, fallback, min = 0) {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'boolean' ||
+    String(value).trim() === ''
+  ) {
+    return fallback;
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, num);
+}
+
+function resolveSeed(rawSeed, fallbackFn) {
+  if (
+    rawSeed !== null &&
+    rawSeed !== undefined &&
+    typeof rawSeed !== 'boolean' &&
+    String(rawSeed).trim() !== '' &&
+    Number.isFinite(Number(rawSeed))
+  ) {
+    return Number(rawSeed);
+  }
+  return fallbackFn();
+}
+
 function normalizeRules(rules) {
   const r = { ...DEFAULT_PROP_FIRM_RULES, ...(rules || {}) };
-  const rawProfitSplit = Number(r.profitSplitPct);
   return {
     ...r,
-    accountSize: Math.max(100, Number(r.accountSize) || DEFAULT_PROP_FIRM_RULES.accountSize),
-    steps: Number(r.steps) === 1 ? 1 : 2,
-    phase1TargetPct: Math.max(0.1, Number(r.phase1TargetPct) || 8),
-    phase2TargetPct: Math.max(0.1, Number(r.phase2TargetPct) || 5),
-    overallDdPct: Math.max(0.1, Number(r.overallDdPct) || 10),
-    dailyDdPct: Math.max(0.1, Number(r.dailyDdPct) || 5),
-    minTradingDays: Math.max(0, Math.floor(Number(r.minTradingDays) || 0)),
-    maxTradingDays: Math.max(0, Math.floor(Number(r.maxTradingDays) || 0)),
-    consistencyPct: Math.max(0, Number(r.consistencyPct) || 0),
-    challengeFee: Math.max(0, Number(r.challengeFee) || 0),
+    accountSize: toFiniteRuleNumber(r.accountSize, DEFAULT_PROP_FIRM_RULES.accountSize, 100),
+    steps: typeof r.steps !== 'boolean' && Number(r.steps) === 1 ? 1 : 2,
+    phase1TargetPct: toFiniteRuleNumber(r.phase1TargetPct, DEFAULT_PROP_FIRM_RULES.phase1TargetPct, 0.1),
+    phase2TargetPct: toFiniteRuleNumber(r.phase2TargetPct, DEFAULT_PROP_FIRM_RULES.phase2TargetPct, 0.1),
+    overallDdPct: toFiniteRuleNumber(r.overallDdPct, DEFAULT_PROP_FIRM_RULES.overallDdPct, 0.1),
+    dailyDdPct: toFiniteRuleNumber(r.dailyDdPct, DEFAULT_PROP_FIRM_RULES.dailyDdPct, 0.1),
+    minTradingDays: Math.floor(
+      toFiniteRuleNumber(r.minTradingDays, DEFAULT_PROP_FIRM_RULES.minTradingDays, 0)
+    ),
+    maxTradingDays: Math.floor(
+      toFiniteRuleNumber(r.maxTradingDays, DEFAULT_PROP_FIRM_RULES.maxTradingDays, 0)
+    ),
+    consistencyPct: Math.min(
+      100,
+      toFiniteRuleNumber(r.consistencyPct, DEFAULT_PROP_FIRM_RULES.consistencyPct, 0)
+    ),
+    challengeFee: toFiniteRuleNumber(r.challengeFee, DEFAULT_PROP_FIRM_RULES.challengeFee, 0),
     refundFeeOnPass: Boolean(r.refundFeeOnPass),
-    firstPayoutTargetPct: Math.max(0.1, Number(r.firstPayoutTargetPct) || 4),
-    profitSplitPct: Number.isFinite(rawProfitSplit)
-      ? Math.max(0, Math.min(100, rawProfitSplit))
-      : DEFAULT_PROP_FIRM_RULES.profitSplitPct,
+    firstPayoutTargetPct: toFiniteRuleNumber(
+      r.firstPayoutTargetPct,
+      DEFAULT_PROP_FIRM_RULES.firstPayoutTargetPct,
+      0.1
+    ),
+    profitSplitPct: Math.min(
+      100,
+      toFiniteRuleNumber(r.profitSplitPct, DEFAULT_PROP_FIRM_RULES.profitSplitPct, 0)
+    ),
   };
 }
 
@@ -530,7 +568,7 @@ export function runPropFirmSimulation(input, rules = DEFAULT_PROP_FIRM_RULES, co
 
   const r = normalizeRules(rules);
   const iterations = Math.max(1, Math.floor(Number(cfg.iterations) || DEFAULT_CONFIG.iterations));
-  const seed = Number.isFinite(Number(cfg.seed)) ? Number(cfg.seed) : Date.now();
+  const seed = resolveSeed(cfg.seed, () => Date.now());
   const rng = makeRng(seed);
 
   const ctx = {
@@ -765,7 +803,7 @@ export function runPropFirmRiskSweep(
       : DEFAULT_CONFIG.riskSweepLevels;
 
   const iterations = Math.max(1, Math.floor(Number(config?.iterations) || DEFAULT_CONFIG.iterations));
-  const sharedSeed = Number.isFinite(Number(config?.seed)) ? Number(config.seed) : Date.now();
+  const sharedSeed = resolveSeed(config?.seed, () => Date.now());
   const totalWork = levels.length * iterations;
   const rows = [];
 
@@ -789,7 +827,7 @@ export function runPropFirmRiskSweep(
     );
 
     rows.push({
-      riskPct,
+      riskPct: sim.config.riskPct,
       fundedPassRate: sim.summary.fundedPassRate,
       firstPayoutRate: sim.summary.firstPayoutRate,
       phase1PassRate: sim.summary.phase1PassRate,

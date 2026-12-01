@@ -140,3 +140,40 @@ test('extractMt5HtmlData detects Deals section independently and ignores Deals b
   assert.equal(result.accountMeta.balance, 102500);
   assert.ok(result.rows.some((r) => r.includes('EURUSD') && r.includes('in')));
 });
+
+test('decodeHtmlBuffer supports DataView, Uint16Array, and Uint8Array subarray with non-zero byteOffset', () => {
+  const html = '<html><body><table><tr><td>Currency:</td><td>JPY</td></tr></table></body></html>';
+  const encoded = new TextEncoder().encode(html);
+  // Make even length for Uint16Array test
+  const padded = new Uint8Array(8 + encoded.length + (encoded.length % 2));
+  padded.fill(0x20); // space padding
+  padded.set(encoded, 4);
+  const sub = padded.subarray(4, 4 + encoded.length);
+
+  assert.match(decodeHtmlBuffer(sub), /JPY/);
+  assert.match(decodeHtmlBuffer(new DataView(padded.buffer, 4, encoded.length)), /JPY/);
+
+  const u16Buf = new ArrayBuffer(8 + encoded.length + (encoded.length % 2));
+  new Uint8Array(u16Buf, 4, encoded.length).set(encoded);
+  const u16View = new Uint16Array(u16Buf, 4, Math.ceil(encoded.length / 2));
+  assert.match(decodeHtmlBuffer(u16View), /JPY/);
+});
+
+test('extractMt5HtmlData falls back to Account and Strategy metadata with priority name > account > strategy', () => {
+  const strategyOnly = '<table><tr><td>Strategy:</td><td>AlphaBot</td><td>Currency:</td><td>USD</td></tr></table>';
+  assert.equal(extractMt5HtmlData(new TextEncoder().encode(strategyOnly)).accountMeta.name, 'AlphaBot');
+
+  const strategyThenAccount =
+    '<table><tr><td>Strategy:</td><td>AlphaBot</td></tr><tr><td>Account:</td><td>123456 (Demo)</td></tr></table>';
+  assert.equal(
+    extractMt5HtmlData(new TextEncoder().encode(strategyThenAccount)).accountMeta.name,
+    '123456 (Demo)'
+  );
+
+  const accountThenName =
+    '<table><tr><td>Account:</td><td>123456 (Demo)</td></tr><tr><td>Name:</td><td>Master Trader</td></tr></table>';
+  assert.equal(
+    extractMt5HtmlData(new TextEncoder().encode(accountThenName)).accountMeta.name,
+    'Master Trader'
+  );
+});

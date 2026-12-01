@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   PRESETS_STORAGE_KEY,
   ACTIVE_RULES_STORAGE_KEY,
+  normalizePropFirmRules,
   loadPropFirmPresets,
   savePropFirmPreset,
   deletePropFirmPreset,
@@ -123,4 +124,53 @@ test('saveActiveRules and loadActiveRules persist draft rules under cuan_propfir
   const raw = JSON.parse(storage.getItem(ACTIVE_RULES_STORAGE_KEY));
   assert.equal(raw.accountSize, 50000);
   assert.deepEqual(loadActiveRules(storage), saved);
+});
+
+test('normalizePropFirmRules and saveActiveRules fall back to defaults on blank, null, or boolean numeric inputs while preserving explicit 0', () => {
+  const storage = createMemoryStorage();
+  const normalized = saveActiveRules(storage, {
+    accountSize: '',
+    steps: true,
+    phase1TargetPct: '   ',
+    phase2TargetPct: null,
+    overallDdPct: false,
+    dailyDdPct: undefined,
+    minTradingDays: '',
+    maxTradingDays: null,
+    consistencyPct: false,
+    challengeFee: '',
+    firstPayoutTargetPct: ' ',
+    profitSplitPct: '',
+  });
+
+  assert.equal(normalized.accountSize, DEFAULT_PROP_FIRM_RULES.accountSize);
+  assert.equal(normalized.steps, DEFAULT_PROP_FIRM_RULES.steps);
+  assert.equal(normalized.phase1TargetPct, DEFAULT_PROP_FIRM_RULES.phase1TargetPct);
+  assert.equal(normalized.phase2TargetPct, DEFAULT_PROP_FIRM_RULES.phase2TargetPct);
+  assert.equal(normalized.overallDdPct, DEFAULT_PROP_FIRM_RULES.overallDdPct);
+  assert.equal(normalized.dailyDdPct, DEFAULT_PROP_FIRM_RULES.dailyDdPct);
+  assert.equal(normalized.minTradingDays, DEFAULT_PROP_FIRM_RULES.minTradingDays);
+  assert.equal(normalized.maxTradingDays, DEFAULT_PROP_FIRM_RULES.maxTradingDays);
+  assert.equal(normalized.consistencyPct, DEFAULT_PROP_FIRM_RULES.consistencyPct);
+  assert.equal(normalized.challengeFee, DEFAULT_PROP_FIRM_RULES.challengeFee);
+  assert.equal(normalized.firstPayoutTargetPct, DEFAULT_PROP_FIRM_RULES.firstPayoutTargetPct);
+  assert.equal(normalized.profitSplitPct, DEFAULT_PROP_FIRM_RULES.profitSplitPct);
+
+  assert.equal(normalizePropFirmRules({ profitSplitPct: null }).profitSplitPct, DEFAULT_PROP_FIRM_RULES.profitSplitPct);
+  assert.equal(normalizePropFirmRules({ profitSplitPct: false }).profitSplitPct, DEFAULT_PROP_FIRM_RULES.profitSplitPct);
+  assert.equal(normalizePropFirmRules({ profitSplitPct: true }).profitSplitPct, DEFAULT_PROP_FIRM_RULES.profitSplitPct);
+
+  // Explicit 0 must still be respected where 0 is valid
+  const zeroAllowed = normalizePropFirmRules({
+    minTradingDays: 0,
+    maxTradingDays: '0',
+    consistencyPct: 0,
+    challengeFee: 0,
+    profitSplitPct: 0,
+  });
+  assert.equal(zeroAllowed.minTradingDays, 0);
+  assert.equal(zeroAllowed.maxTradingDays, 0);
+  assert.equal(zeroAllowed.consistencyPct, 0);
+  assert.equal(zeroAllowed.challengeFee, 0);
+  assert.equal(zeroAllowed.profitSplitPct, 0);
 });

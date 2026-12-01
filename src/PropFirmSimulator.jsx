@@ -120,12 +120,28 @@ function inferDefaultOneRUsd(ds) {
   if (ds.detectedRisk?.mode === 'USD' && Number.isFinite(ds.detectedRisk.value) && ds.detectedRisk.value > 0) {
     return ds.detectedRisk.value;
   }
-  const losses = (ds.trades || [])
-    .filter((t) => Number.isFinite(t.profit) && t.profit < 0)
+  const trades = ds.trades || [];
+  if (ds.detectedRisk?.mode === 'PIPS') {
+    const ratios = trades
+      .filter(
+        (t) =>
+          Number.isFinite(t?.r) &&
+          Math.abs(t.r) > 1e-6 &&
+          Number.isFinite(t?.profit) &&
+          Math.abs(t.profit) > 1e-6
+      )
+      .map((t) => Math.abs(t.profit / t.r))
+      .sort((a, b) => a - b);
+    if (ratios.length > 0) {
+      return Math.max(0.01, Math.round(ratios[Math.floor(ratios.length / 2)] * 100) / 100);
+    }
+  }
+  const losses = trades
+    .filter((t) => Number.isFinite(t?.profit) && t.profit < 0)
     .map((t) => Math.abs(t.profit))
     .sort((a, b) => a - b);
   if (losses.length > 0) {
-    return Math.max(1, Math.round(losses[Math.floor(losses.length / 2)] * 100) / 100);
+    return Math.max(0.01, Math.round(losses[Math.floor(losses.length / 2)] * 100) / 100);
   }
   return 100;
 }
@@ -202,6 +218,7 @@ const PropFirmSimulator = ({ supabaseTrades = [] }) => {
   // Runner & Results state
   const runnerRef = useRef(null);
   const fileInputRef = useRef(null);
+  const noticeTimerRef = useRef(null);
   const [isRunning, setIsRunning] = useState(false);
   const [progress, setProgress] = useState({ completed: 0, total: 0, stage: '' });
   const [simResult, setSimResult] = useState(null);
@@ -214,6 +231,10 @@ const PropFirmSimulator = ({ supabaseTrades = [] }) => {
     return () => {
       runner.dispose();
       runnerRef.current = null;
+      if (noticeTimerRef.current) {
+        clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -304,8 +325,14 @@ const PropFirmSimulator = ({ supabaseTrades = [] }) => {
   };
 
   const showNotice = (msg) => {
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+    }
     setPresetNotice(msg);
-    setTimeout(() => setPresetNotice(''), 2500);
+    noticeTimerRef.current = setTimeout(() => {
+      setPresetNotice('');
+      noticeTimerRef.current = null;
+    }, 2500);
   };
 
   const handleLoadPreset = (presetId = selectedPresetId) => {
@@ -369,7 +396,14 @@ const PropFirmSimulator = ({ supabaseTrades = [] }) => {
     forceManualTradesPerDay: Boolean(simConfig.forceManualTradesPerDay),
     useMaeStress: Boolean(simConfig.useMaeStress),
     syntheticMaeR: Math.max(0, Number(simConfig.syntheticMaeR) || 0),
-    seed: Number.isFinite(Number(simConfig.seed)) ? Number(simConfig.seed) : 20261201,
+    seed:
+      simConfig.seed !== null &&
+      simConfig.seed !== undefined &&
+      typeof simConfig.seed !== 'boolean' &&
+      String(simConfig.seed).trim() !== '' &&
+      Number.isFinite(Number(simConfig.seed))
+        ? Number(simConfig.seed)
+        : 20261201,
     riskSweepLevels: parseSweepLevels(simConfig.sweepLevelsText),
   });
 
@@ -454,9 +488,13 @@ const PropFirmSimulator = ({ supabaseTrades = [] }) => {
       if (row.firstPayoutRate > bestPayoutRow.firstPayoutRate) bestPayoutRow = row;
       if (row.expectedValueUsd > bestEvRow.expectedValueUsd) bestEvRow = row;
     }
+    const hasPositivePayout = bestPayoutRow.firstPayoutRate > 0;
+    const allEvTie = sweepResult.every(
+      (row) => Math.abs(row.expectedValueUsd - bestEvRow.expectedValueUsd) < 1e-9
+    );
     return {
-      bestPayoutRisk: bestPayoutRow.riskPct,
-      bestEvRisk: bestEvRow.riskPct,
+      bestPayoutRisk: hasPositivePayout ? bestPayoutRow.riskPct : null,
+      bestEvRisk: !hasPositivePayout && allEvTie ? null : bestEvRow.riskPct,
     };
   }, [sweepResult]);
 
@@ -1997,12 +2035,20 @@ const PropFirmSimulator = ({ supabaseTrades = [] }) => {
                   </p>
                 </div>
                 <div className="flex items-center gap-2 text-[11px]">
-                  <span className="px-2 py-0.5 rounded bg-emerald-900/30 border border-emerald-500/40 text-emerald-300">
-                    Best Payout: {sweepHighlights.bestPayoutRisk}%
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-[#f3a910]/15 border border-[#f3a910]/40 text-[#f3a910]">
-                    Best Net EV: {sweepHighlights.bestEvRisk}%
-                  </span>
+                  {sweepHighlights.bestPayoutRisk !== null ? (
+                    <span className="px-2 py-0.5 rounded bg-emerald-900/30 border border-emerald-500/40 text-emerald-300">
+                      Best Payout: {sweepHighlights.bestPayoutRisk}%
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded bg-[#0d0f12] border border-[#23262e] text-gray-400">
+                      Best Payout: None (0.0%)
+                    </span>
+                  )}
+                  {sweepHighlights.bestEvRisk !== null && (
+                    <span className="px-2 py-0.5 rounded bg-[#f3a910]/15 border border-[#f3a910]/40 text-[#f3a910]">
+                      Best Net EV: {sweepHighlights.bestEvRisk}%
+                    </span>
+                  )}
                 </div>
               </div>
 

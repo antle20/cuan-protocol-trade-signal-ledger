@@ -272,3 +272,33 @@ test('createPropFirmRunner cancel() and error messages reject cleanly', async ()
   runner.dispose();
   await assert.rejects(runner.run({ type: 'run', payload: {} }), /disposed/i);
 });
+
+test('createPropFirmRunner rejects and terminates worker if onProgress throws', async () => {
+  const workers = [];
+  const runner = createPropFirmRunner(() => {
+    const w = createMockWorker();
+    workers.push(w);
+    return w;
+  });
+
+  const p1 = runner.run({
+    type: 'run',
+    payload: {},
+    onProgress: () => {
+      throw new Error('UI progress boom');
+    },
+  });
+
+  const job1Id = workers[0].postedMessages[0].jobId;
+  workers[0].emitMessage({ jobId: job1Id, type: 'progress', completed: 100, total: 500, stage: 'Simulating' });
+
+  await assert.rejects(p1, /UI progress boom/);
+  assert.equal(workers[0].terminated, true);
+
+  // Subsequent runs remain healthy
+  const p2 = runner.run({ type: 'run', payload: {} });
+  const job2Id = workers[1].postedMessages[0].jobId;
+  workers[1].emitMessage({ jobId: job2Id, type: 'result', data: { recovered: true } });
+  const res2 = await p2;
+  assert.deepEqual(res2, { recovered: true });
+});
