@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import MonteCarloSimulator from './MonteCarloSimulator';
 import PropFirmSimulator from './PropFirmSimulator';
+import TradeMonitor from './TradeMonitor';
 
 const ASSET_CLASSES = ['Crypto', 'Forex', 'Commodities', 'Indices'];
 
@@ -17,7 +18,7 @@ const CommandCenter = ({ session }) => {
     notes: '',
   });
   const [assetClassFilter, setAssetClassFilter] = useState('ALL');
-  const [mainTab, setMainTab] = useState('signals'); // 'signals' | 'montecarlo' | 'propfirm'
+  const [mainTab, setMainTab] = useState('signals'); // 'signals' | 'montecarlo' | 'propfirm' | 'monitor'
 
   const [isLoading, setIsLoading] = useState(false);
   const [alert, setAlert] = useState({ show: false, message: '', type: '' });
@@ -625,6 +626,15 @@ const CommandCenter = ({ session }) => {
                 <span>Prop Firm Challenge</span>
                 <span className="text-[9px] px-1.5 py-0.5 rounded bg-black/25 font-bold uppercase tracking-wider">NEW</span>
               </button>
+              <button
+                onClick={() => setMainTab('monitor')}
+                className={`text-xs px-3.5 py-1.5 rounded-md font-semibold transition-all ${mainTab === 'monitor'
+                    ? 'bg-[#f3a910] text-black shadow'
+                    : 'text-gray-400 hover:text-white'
+                  }`}
+              >
+                Trade Monitor
+              </button>
             </div>
           </div>
 
@@ -1000,6 +1010,8 @@ const CommandCenter = ({ session }) => {
       </div>
     ) : mainTab === 'montecarlo' ? (
       <MonteCarloSimulator supabaseTrades={activeTrades} />
+    ) : mainTab === 'monitor' ? (
+      <TradeMonitor />
     ) : (
       <PropFirmSimulator supabaseTrades={activeTrades} />
     )}
