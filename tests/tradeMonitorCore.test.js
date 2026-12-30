@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseBaseline, parseMt5Dashboard } from '../src/mcReportParser.js';
-import { compareWithBaseline, matchSymbol, rankInReport, symbolPeriods } from '../src/tradeMonitorCore.js';
+import { addBaseline, buildPortfolio, compareWithBaseline, livePeriods, matchSymbol, measureLive, rankInReport } from '../src/tradeMonitorCore.js';
 import { makeBaselineJson, makeReportHtml } from './tradeMonitorFixtures.js';
 
 const load = (changeReport, changeBaseline = (b) => b) => ({
@@ -47,7 +47,7 @@ test('win rate stays unknown when another symbol also had losses', () => {
     d.symbolIndicators.profit_factor[1][1] = 2;
     return d;
   });
-  assert.equal(symbolPeriods(report, 'BTCUSD')[1].split, null);
+  assert.equal(livePeriods(report, 'BTCUSD')[1].split, null);
   const result = compareWithBaseline(baseline, report, 'BTCUSD');
   assert.equal(row(result, 'win_rate').rank, null);
   assert.ok(row(result, 'net').rank);
@@ -74,4 +74,57 @@ test('governance limits are checked one condition at a time', () => {
 test('a symbol without trades is explained', () => {
   const { baseline, report } = load();
   assert.throws(() => compareWithBaseline(baseline, report, 'XAUUSD'), /no closed XAUUSD trades/);
+});
+
+const strategy = (id, symbol) =>
+  parseBaseline(JSON.stringify({ ...makeBaselineJson(), metadata: { ...makeBaselineJson().metadata, strategy_id: id, strategy_name: id, symbol } }));
+const portfolioBaseline = () =>
+  parseBaseline(JSON.stringify({ ...makeBaselineJson(), metadata: { ...makeBaselineJson().metadata, scope: 'portfolio', symbol: 'BTCUSD+USDJPY' } }));
+
+test('the whole account adds every symbol together', () => {
+  const { report } = load();
+  const live = measureLive(report);
+  assert.equal(live.n, 8);
+  // +20 on 1000, then -30 and +50 on 1020, then +40 on 1040
+  close(live.net, 2 + 2000 / 1020 + 4000 / 1040);
+  close(live.winRate, (7 / 8) * 100);
+  close(live.profitFactor, (2 + 7000 / 1020 + 4000 / 1040) / (5000 / 1020));
+  assert.equal(live.losingStreak, 1);
+  const parts = ['BTCUSD', 'USDJPY'].map((s) => measureLive(report, s).net);
+  close(parts[0] + parts[1], live.net);
+  // USDJPY never lost, so its split is known even next to a losing symbol.
+  assert.equal(measureLive(report, 'USDJPY').winRate, 100);
+});
+
+test('buildPortfolio ranks each strategy, and the account once it has a baseline', () => {
+  const { report } = load();
+  const strategies = [strategy('pac', 'BTCUSD'), strategy('gotobi', 'USDJPY')];
+  const before = buildPortfolio(strategies, report);
+  assert.deepEqual(before.entries.map((e) => [e.id, e.symbol, Boolean(e.result)]), [
+    ['pac', 'BTCUSD', true],
+    ['gotobi', 'USDJPY', true],
+    ['portfolio', null, false],
+  ]);
+  assert.equal(before.entries[2].live.n, 8);
+  assert.deepEqual(before.uncovered, []);
+
+  const after = buildPortfolio(addBaseline(strategies, portfolioBaseline()), report);
+  assert.ok(after.entries[2].result.headline.rank);
+  assert.equal(after.entries[2].result.n, 8);
+});
+
+test('buildPortfolio reports gaps and strategies it cannot tell apart', () => {
+  const { report } = load();
+  const { entries, uncovered } = buildPortfolio([strategy('a', 'BTCUSD'), strategy('b', 'BTCUSD'), strategy('c', 'XAUUSD')], report);
+  assert.deepEqual(entries[0].sharedWith, ['b']);
+  assert.match(entries[2].problem, /no XAUUSD trades/);
+  assert.deepEqual(uncovered, ['USDJPY']);
+  const chosen = buildPortfolio([strategy('c', 'XAUUSD')], report, { c: 'USDJPY' });
+  assert.equal(chosen.entries[0].result.n, 1);
+});
+
+test('addBaseline replaces the same strategy and keeps the account last', () => {
+  const first = strategy('a', 'BTCUSD');
+  const list = [first, portfolioBaseline(), strategy('b', 'USDJPY'), strategy('a', 'EURUSD')].reduce(addBaseline, []);
+  assert.deepEqual(list.map((b) => [b.id, b.symbol]), [['b', 'USDJPY'], ['a', 'EURUSD'], ['portfolio', '']]);
 });

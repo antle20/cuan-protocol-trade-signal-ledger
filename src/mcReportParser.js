@@ -15,6 +15,10 @@ function toPoints(source) {
 const pickPoints = (step, percentiles, prefix) =>
   percentiles.map((pct) => ({ pct, value: step[`${prefix}${pct}`] }));
 
+/** Finds "window_100_deciles" and similar, whatever the window length is. */
+const windowTable = (raw, suffix) =>
+  Object.entries(raw).find(([key]) => /^window_\d+_/.test(key) && key.endsWith(suffix))?.[1];
+
 export function parseBaseline(text) {
   let raw;
   try {
@@ -48,16 +52,19 @@ export function parseBaseline(text) {
     }),
   }));
 
+  const deciles = windowTable(raw, '_deciles');
+  // Anything that isn't one strategy is compared with the whole account.
+  const isPortfolio = Boolean(meta.scope) && meta.scope !== 'strategy';
+  const strategy = meta.strategy_name || meta.strategy_id || (isPortfolio ? 'Portfolio' : 'Strategy');
   return {
-    strategy: meta.strategy_name || meta.strategy_id || 'Strategy',
-    symbol: meta.symbol || '',
-    magicNumber: meta.magic_number ?? null,
-    period: meta.baseline_period || '',
-    simulations: meta.n_simulations ?? null,
+    id: isPortfolio ? 'portfolio' : String(meta.strategy_id || strategy),
+    isPortfolio,
+    strategy,
+    symbol: !isPortfolio && typeof meta.symbol === 'string' ? meta.symbol : '',
     steps,
-    profitFactor: toPoints(raw.window_100_deciles?.profit_factor),
-    winRate: toPoints(raw.window_100_deciles?.win_rate_pct),
-    losingStreak: toPoints(raw.window_100_risk_percentiles?.max_consec_losses),
+    profitFactor: toPoints(deciles?.profit_factor),
+    winRate: toPoints(deciles?.win_rate_pct),
+    losingStreak: toPoints(windowTable(raw, '_risk_percentiles')?.max_consec_losses),
     triggers,
   };
 }

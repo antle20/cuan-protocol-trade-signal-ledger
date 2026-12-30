@@ -1,6 +1,6 @@
 // tradeMonitorCore.js — Places live MT5 results inside a Monte Carlo baseline.
 
-export const MONITOR_STORAGE_KEY = 'cuan_trade_monitor_v2';
+export const MONITOR_STORAGE_KEY = 'cuan_trade_monitor_v3';
 
 // Peter Acklam's approximation of the inverse normal CDF (relative error < 1.2e-9).
 function normalQuantile(p) {
@@ -67,31 +67,36 @@ export function matchSymbol(report, symbol) {
 }
 
 /**
- * One symbol's results per period, in percent of the account balance when the
- * period opened. The baseline measures trades the same way.
+ * Results per period for one symbol, or for the whole account when `symbol` is
+ * null, in percent of the account balance when the period opened. The baseline
+ * measures trades the same way.
  *
  * MT5 splits wins from losses for the account, not per symbol. They can still be
- * separated when the other symbols traded in that period never had a loss;
- * otherwise `split` is null.
+ * separated when this symbol, or every other symbol traded in that period, never
+ * had a loss. Otherwise `split` is null.
  */
-export function symbolPeriods(report, symbol) {
+export function livePeriods(report, symbol = null) {
   const neverLost = new Set(report.symbols.filter((s) => s.neverLost).map((s) => s.symbol));
   return report.periods
-    .filter((p) => p.bySymbol[symbol])
+    .filter((p) => symbol === null || p.bySymbol[symbol])
     .map((p) => {
-      const own = p.bySymbol[symbol];
-      const others = Object.entries(p.bySymbol).filter(([name]) => name !== symbol);
       if (!(p.balance > 0)) throw new Error('The MT5 report has trades in a period without an opening balance.');
+      const entries = Object.entries(p.bySymbol);
+      const own = entries.filter(([name]) => symbol === null || name === symbol);
+      const others = entries.filter(([name]) => symbol !== null && name !== symbol);
       const pct = (money) => (money / p.balance) * 100;
-      const separable = others.every(([name]) => neverLost.has(name));
-      const otherNet = others.reduce((sum, [, o]) => sum + o.net, 0);
-      const otherTrades = others.reduce((sum, [, o]) => sum + o.trades, 0);
       return {
         time: p.time,
-        trades: own.trades,
-        pct: pct(own.net),
-        split: separable
-          ? { profit: pct(p.grossProfit - otherNet), loss: pct(p.grossLoss), wins: p.wins - otherTrades }
+        trades: sum(own, ([, s]) => s.trades),
+        pct: pct(sum(own, ([, s]) => s.net)),
+        split: neverLost.has(symbol)
+          ? { profit: pct(sum(own, ([, s]) => s.net)), loss: 0, wins: sum(own, ([, s]) => s.trades) }
+          : others.every(([name]) => neverLost.has(name))
+          ? {
+              profit: pct(p.grossProfit - sum(others, ([, s]) => s.net)),
+              loss: pct(p.grossLoss),
+              wins: p.wins - sum(others, ([, s]) => s.trades),
+            }
           : null,
       };
     });
@@ -110,14 +115,13 @@ function checkTriggers(triggers, live) {
 }
 
 /**
- * Compares the latest live trades with the baseline at the same trade count.
+ * Live results of one symbol, or of the whole account when `symbol` is null.
  * MT5 only gives totals per period, so the window is the latest whole periods
- * that fit within the baseline's length.
+ * that fit within `windowSize` trades.
  */
-export function compareWithBaseline(baseline, report, symbol) {
-  const all = symbolPeriods(report, symbol);
+export function measureLive(report, symbol = null, windowSize = Infinity) {
+  const all = livePeriods(report, symbol);
   if (all.length === 0) throw new Error(`The MT5 report has no closed ${symbol} trades.`);
-  const windowSize = baseline.steps.length;
 
   let from = all.length;
   let n = 0;
@@ -127,22 +131,37 @@ export function compareWithBaseline(baseline, report, symbol) {
 
   const path = [{ trade: 0, value: 0 }];
   let peak = 0;
-  let maxDd = 0;
+  let maxDrawdown = 0;
   for (const p of periods) {
     const last = path.at(-1);
     const value = last.value + p.pct;
     path.push({ trade: last.trade + p.trades, value });
     peak = Math.max(peak, value);
-    maxDd = Math.max(maxDd, peak - value);
+    maxDrawdown = Math.max(maxDrawdown, peak - value);
   }
-  const net = path.at(-1).value;
 
   const separable = periods.every((p) => p.split);
   const loss = separable ? sum(periods, (p) => p.split.loss) : null;
-  const winRate = separable ? (sum(periods, (p) => p.split.wins) / n) * 100 : null;
-  const profitFactor = separable
-    ? loss > 0 ? sum(periods, (p) => p.split.profit) / loss : Infinity
-    : null;
+  return {
+    n,
+    totalTrades: sum(all, (p) => p.trades),
+    startTime: periods[0].time,
+    endTime: periods.at(-1).time,
+    path,
+    net: path.at(-1).value,
+    maxDrawdown,
+    winRate: separable ? (sum(periods, (p) => p.split.wins) / n) * 100 : null,
+    profitFactor: separable ? (loss > 0 ? sum(periods, (p) => p.split.profit) / loss : Infinity) : null,
+    // MT5 counts the streak across the whole account.
+    losingStreak: symbol === null || report.symbols.length === 1 ? report.maxLosingStreak : null,
+  };
+}
+
+/** Ranks live results against a baseline at the same trade count. */
+export function compareWithBaseline(baseline, report, symbol) {
+  const windowSize = baseline.steps.length;
+  const live = measureLive(report, symbol, windowSize);
+  const { n, net, winRate, profitFactor } = live;
 
   // Win rate and profit factor are only given for a full window. Fewer trades
   // spread wider, by the square root, so their distance to the median shrinks.
@@ -161,31 +180,76 @@ export function compareWithBaseline(baseline, report, symbol) {
   const pfMedian = median(baseline.profitFactor);
   const wrMedian = median(baseline.winRate);
 
-  const onlySymbol = report.symbols.length === 1;
   const rows = [
     row('net', 'Net result', 'signedPct', step.equity, net),
     row('win_rate', 'Win rate', 'pct', baseline.winRate, winRate, wrMedian + (winRate - wrMedian) * root),
     row('profit_factor', 'Profit factor', 'number', baseline.profitFactor, profitFactor,
       profitFactor > 0 ? pfMedian * (profitFactor / pfMedian) ** root : profitFactor),
-    row('max_dd', 'Max drawdown', 'pct', step.drawdown, maxDd),
-    row('losing_streak', 'Longest losing streak', 'count', baseline.losingStreak, onlySymbol ? report.maxLosingStreak : null),
+    row('max_dd', 'Max drawdown', 'pct', step.drawdown, live.maxDrawdown),
+    row('losing_streak', 'Longest losing streak', 'count', baseline.losingStreak, live.losingStreak),
   ].filter((r) => r.points.length > 0);
 
   return {
-    n,
+    ...live,
     windowSize,
-    totalTrades: sum(all, (p) => p.trades),
-    startTime: periods[0].time,
-    endTime: periods.at(-1).time,
-    path,
     rows,
     headline: rows[0],
     triggers: checkTriggers(baseline.triggers, {
       cum_equity_pct: net,
-      max_dd_pct: maxDd,
+      max_dd_pct: live.maxDrawdown,
       profit_factor: profitFactor,
       expectancy_pct: net / n,
     }),
+  };
+}
+
+/** Adds a baseline, replacing an earlier upload of the same strategy. */
+export function addBaseline(baselines, added) {
+  const rest = baselines.filter((b) => b.id !== added.id);
+  // The whole account always comes last.
+  return [...rest, added].sort((a, b) => a.isPortfolio - b.isPortfolio);
+}
+
+/**
+ * One entry per strategy baseline, plus the whole account. The account entry is
+ * measured without percentiles until a portfolio baseline is uploaded.
+ * `chosenSymbols` holds the user's own symbol picks by baseline id.
+ */
+export function buildPortfolio(baselines, report, chosenSymbols = {}) {
+  const attempt = (entry, run) => {
+    try {
+      return { ...entry, ...run() };
+    } catch (err) {
+      return { ...entry, problem: err.message };
+    }
+  };
+
+  const strategies = baselines.filter((b) => !b.isPortfolio).map((baseline) => {
+    const symbol = chosenSymbols[baseline.id] || matchSymbol(report, baseline.symbol);
+    const entry = { id: baseline.id, title: baseline.strategy, baseline, symbol };
+    if (!symbol) {
+      return { ...entry, problem: `This MT5 report has no ${baseline.symbol || 'matching'} trades. Pick the symbol to compare.` };
+    }
+    return attempt(entry, () => {
+      const result = compareWithBaseline(baseline, report, symbol);
+      return { live: result, result };
+    });
+  });
+  for (const entry of strategies) {
+    entry.sharedWith = strategies.filter((s) => s !== entry && s.symbol && s.symbol === entry.symbol).map((s) => s.title);
+  }
+
+  const portfolio = baselines.find((b) => b.isPortfolio) ?? null;
+  const account = attempt({ id: 'portfolio', title: 'Whole account', baseline: portfolio, symbol: null, sharedWith: [] }, () => {
+    if (!portfolio) return { live: measureLive(report) };
+    const result = compareWithBaseline(portfolio, report, null);
+    return { live: result, result };
+  });
+
+  const covered = new Set(strategies.map((s) => s.symbol));
+  return {
+    entries: [...strategies, account],
+    uncovered: report.symbols.map((s) => s.symbol).filter((name) => !covered.has(name)),
   };
 }
 
